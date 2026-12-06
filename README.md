@@ -1,4 +1,4 @@
-# INTRUSIFT v1.0.0
+# INTRUSIFT v1.0.1
 **Linux Threat Detection & Digital Forensics Scanner**
 *"Find the Intrusion. Preserve the Evidence."*
 
@@ -12,10 +12,57 @@ chmod +x intrusift.sh
 ./intrusift.sh -d /var/www                      # scan webroot + persistence
 ./intrusift.sh -d /var/www -d /srv/app -q      # banyak webroot, senyap
 ./intrusift.sh --sysroot /mnt/disk -d /mnt/disk/var/www   # pindai image/disk mount
-./intrusift.sh --list-rules                     # semua aturan (74)
+./intrusift.sh --list-rules                     # SEMUA aturan: 70 signature + 44 non-signature
 ./intrusift.sh --selftest                       # uji mesin dgn fixture inert
-./intrusift.sh --version                        # v1.0.0
+./intrusift.sh --version                        # v1.0.1
 ```
+
+## Perubahan v1.0.1 (audit Google Cloud Shell)
+
+Audit v1.0.0 di Google Cloud Shell menemukan 5 masalah; semuanya diperbaiki dan
+dilindungi regression test (`--selftest`):
+
+1. **CRON false positive (HIGH) pada `/etc/cron.daily/man-db` & `/etc/cron.weekly/man-db`.**
+   Penyebab: URL `https://bugs.debian.org/209185` di dalam **komentar** skrip
+   resmi Debian cocok dengan pola URL persistence. Sekarang hanya **baris aktif**
+   yang dinilai — komentar (`#`) dibedakan dari instruksi (crontab: baris
+   diawali `#`; shell: `#` di awal baris atau setelah spasi, dengan pengecualian
+   `${var#..}`, `$#`, quoted). Indikator kuat (curl/wget/ncat/`/dev/tcp`/base64/
+   interpreter/`/tmp`/`/dev/shm`/pipe-ke-sh) tetap HIGH pada baris aktif; URL
+   telanjang pada baris aktif = MEDIUM baru (`CRON_URL`).
+2. **`SUDOERS_NOPASSWD` tanpa konteks.** NOPASSWD kini dilaporkan sebagai
+   konfigurasi **yang perlu ditinjau, bukan otomatis malware**: pola default
+   distro (`%sudo`/`%admin`/`%wheel`/`root`) = LOW, pengguna lain = MEDIUM,
+   untuk `ALL` = HIGH. Komentar sudoers dibedakan (termasuk nuansa `#uid` dan
+   `#includedir` yang **bukan** komentar).
+3. **`SSHD_ROOT_LOGIN` tanpa konteks.** Dibedakan: konfigurasi **tertulis** per
+   file (LOW; `PermitRootLogin yes` = MEDIUM) vs nilai **efektif**
+   (`SSHD_ROOT_EFFECTIVE`, semantik first-match sshd + `Include` inline) vs
+   status **daemon berjalan/listening** (`SSHD_DAEMON`, hanya sistem live).
+   Baris berkomentar tidak dilaporkan; entri setelah kemunculan pertama
+   ditandai tidak-efektif.
+4. **`--list-rules` tidak menampilkan persistence.** Sekarang menampilkan SEMUA
+   aturan (70 signature + 44 persistence/heuristik/korelasi/sistem) dengan ID,
+   kategori, severity, kondisi deteksi, dan penjelasan. Konsistensi daftar
+   terhadap kode diverifikasi `--selftest` (setiap ID yang di-emit `add_finding`
+   wajib tercantum).
+5. **Permission sudoers tidak diperiksa.** Kini ada `SUDOERS_PERMS`: mode bukan
+   `0440` (visudo: "bad permissions") = LOW; bisa ditulis non-root atau owner
+   bukan root = HIGH. Validasi syntax via `visudo -c` bila tersedia dan sistem
+   live (`SUDOERS_SYNTAX`); scanner **tidak pernah mengubah** konfigurasi target.
+
+## Batasan pemeriksaan (dokumentasi v1.0.1)
+
+- Persistence: hanya baris aktif dinilai; komentar tidak dilaporkan. Temuan
+  NOPASSWD/URL berarti "perlu ditinjau", bukan vonis malware.
+- SSH: analisis tertulis-vs-efektif adalah approximasi first-match dengan
+  `Include` inline; blok `Match` tidak dievaluasi per-koneksi. Status
+  daemon/listening hanya diperiksa saat `SYSROOT=/` (live); pada `--sysroot`
+  image mount, hanya config tertulis yang dianalisis (INFO batasan dilaporkan).
+- Sudoers: permission via `stat` (berlaku juga pada image mount); validasi
+  syntax via `visudo` hanya saat `SYSROOT=/` dan visudo tersedia. sudo 1.9+
+  kadang melaporkan error semantik tanpa kata "syntax error" — ditangani.
+- Laporan TXT/HTML memuat bagian **BATASAN PEMERIKSAAN** di setiap scan.
 
 Exit code: `0` = bersih/tanpa CRITICAL-HIGH · `1` = ada temuan CRITICAL/HIGH ·
 `2` = salah pakai.
@@ -25,7 +72,7 @@ Exit code: `0` = bersih/tanpa CRITICAL-HIGH · `1` = ada temuan CRITICAL/HIGH ·
 Run INTRUSIFT directly from your terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lutfifakee-Project/intrusift/v1.0.0/intrusift.sh | sudo bash -s -- -d /var/www
+curl -fsSL https://raw.githubusercontent.com/Lutfifakee-Project/intrusift/main/intrusift.sh | sudo bash -s -- -d /var/www
 ```
 
 ## Persyaratan sistem
@@ -89,8 +136,16 @@ isolasi).
 
 ## Uji & bukti
 
-- `--selftest`: 37 aturan wajib + fixture non-fungsional + konsistensi
-  TXT/JSON/CSV/HTML + file bersih bebas CRITICAL/HIGH/MEDIUM.
+- `--selftest`: 46 aturan wajib + asersi negatif (skrip man-db resmi Debian,
+  file berisi URL di komentar, sudoers berkomentar **tidak boleh** dilaporkan)
+  + hitungan regression v1.0.1 + verifikasi inventaris aturan terhadap kode +
+  konsistensi TXT/JSON/CSV/HTML + file bersih bebas CRITICAL/HIGH/MEDIUM.
+- Replika kondisi Cloud Shell (fixture): v1.0.0 = 2 HIGH false positive
+  (man-db) + exit 1; v1.0.1 = 0 HIGH, exit 0, temuan persistence tetap
+  terdeteksi dengan konteks.
+- Live visudo (sudo 1.9): error semantik ("unknown defaults entry", exit != 0)
+  ditangkap sebagai `SUDOERS_SYNTAX`; pesan `Permission denied` dilaporkan
+  sebagai INFO batasan.
 - Audit cakupan v1.0.0: matriks 40 variasi sintaks — false negative 16 (v1.1.0)
   → **0**; false positive suite kode aplikasi sah: 0 CRITICAL/HIGH.
 - Read-only integrity & sysroot isolation: lulus (hash+metadata nol perubahan;
